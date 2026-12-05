@@ -1,8 +1,6 @@
 package com.diogo.core_bancario;
 
-import com.diogo.core_bancario.model.Account;
-import com.diogo.core_bancario.model.Role;
-import com.diogo.core_bancario.model.State;
+import com.diogo.core_bancario.model.*;
 import com.diogo.core_bancario.repository.AccountRepository;
 import com.diogo.core_bancario.repository.TransactionRepository;
 import com.diogo.core_bancario.service.AccountService;
@@ -207,5 +205,39 @@ class ConcurrencyIntegrationTest {
 
         BigDecimal totalOutgoingToday = transactionRepository.sumDailyOutgoingAmount("A", LocalDate.now().atStartOfDay());
         assertEquals(0, new BigDecimal("1000.00").compareTo(totalOutgoingToday));
+    }
+
+    @Test
+    void testIncomingTransferDoesNotConsumeDailyOutgoingLimit() {
+        accountRepository.save(new Account("A", "User A", new BigDecimal("1000.00"), "userA@mail.com", "pass", Role.CLIENT, State.ACTIVE));
+        accountRepository.save(new Account("B", "User B", new BigDecimal("1000.00"), "userB@mail.com", "pass", Role.CLIENT, State.ACTIVE));
+
+        try {
+            // B transfers 600.00 to A (creates TRANSFER + Direction.IN on A)
+            SecurityContextHolder.getContext().setAuthentication(
+                    new UsernamePasswordAuthenticationToken("userB@mail.com", null, List.of())
+            );
+            accountService.transfer("B", new BigDecimal("600.00"), "A");
+
+            List<Transaction> accountATransactions = transactionRepository.findByAccountIdOrderByTimestampDesc("A");
+            assertEquals(1, accountATransactions.size());
+            assertEquals(TransactionType.TRANSFER, accountATransactions.get(0).getTransactionType());
+            assertEquals(Direction.IN, accountATransactions.get(0).getDirection());
+            assertEquals("B", accountATransactions.get(0).getCounterpartyAccount().getId());
+
+            // A must still have the full 1000.00 daily outgoing limit available
+            SecurityContextHolder.getContext().setAuthentication(
+                    new UsernamePasswordAuthenticationToken("userA@mail.com", null, List.of())
+            );
+            accountService.transfer("A", new BigDecimal("1000.00"), "B");
+
+            IllegalArgumentException exception = assertThrows(
+                    IllegalArgumentException.class,
+                    () -> accountService.withdraw("A", new BigDecimal("0.01"))
+            );
+            assertEquals("Daily outgoing limit of 1000.00 exceeded", exception.getMessage());
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
     }
 }

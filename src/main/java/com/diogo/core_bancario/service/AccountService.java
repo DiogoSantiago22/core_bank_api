@@ -126,7 +126,7 @@ public class AccountService {
 
         account.setBalance(newBalance);
 
-        Transaction transaction = new Transaction(account,amount, TransactionType.DEPOSIT);
+        Transaction transaction = new Transaction(account,amount, TransactionType.DEPOSIT, Direction.IN);
 
         accountRepository.save(account); // Update DB
         transactionRepository.save(transaction);
@@ -163,7 +163,7 @@ public class AccountService {
         BigDecimal newBalance = balance.subtract(amount);
         account.setBalance(newBalance);
 
-        Transaction transaction = new Transaction(account,amount,TransactionType.WITHDRAW);
+        Transaction transaction = new Transaction(account,amount,TransactionType.WITHDRAW, Direction.OUT);
 
         accountRepository.save(account); // Update DB
         transactionRepository.save(transaction);
@@ -209,8 +209,8 @@ public class AccountService {
         sender.setBalance(sender.getBalance().subtract(amount));
         receiver.setBalance(receiver.getBalance().add(amount));
 
-        transactionRepository.save(new Transaction(sender, amount, TransactionType.WITHDRAW));
-        transactionRepository.save(new Transaction(receiver, amount, TransactionType.DEPOSIT));
+        transactionRepository.save(new Transaction(sender, amount, TransactionType.TRANSFER, Direction.OUT, receiver));
+        transactionRepository.save(new Transaction(receiver, amount, TransactionType.TRANSFER, Direction.IN, sender));
 
         accountRepository.save(sender);
         accountRepository.save(receiver);
@@ -227,9 +227,7 @@ public class AccountService {
 
     public List<Transaction> getTransactions(String id){
         // Security check: ensure users can only view their own transaction history
-        if (!getAccount(id).getEmail().equals(getEmailFromSecurityContextHolder())){
-            throw new ForbiddenException("Not your account");
-        }
+        getAccount(id);
         return transactionRepository.findByAccountIdOrderByTimestampDesc(id);
     }
 

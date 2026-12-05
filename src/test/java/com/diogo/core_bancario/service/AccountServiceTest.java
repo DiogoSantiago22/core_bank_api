@@ -4,15 +4,14 @@ import com.diogo.core_bancario.dto.LoginDTO;
 import com.diogo.core_bancario.exception.ForbiddenException;
 import com.diogo.core_bancario.exception.ResourceNotFoundException;
 import com.diogo.core_bancario.exception.UnauthorizedException;
-import com.diogo.core_bancario.model.Account;
-import com.diogo.core_bancario.model.Role;
-import com.diogo.core_bancario.model.State;
+import com.diogo.core_bancario.model.*;
 import com.diogo.core_bancario.repository.AccountRepository;
 import com.diogo.core_bancario.repository.TransactionRepository;
 import com.diogo.core_bancario.security.JwtService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -152,7 +151,13 @@ class AccountServiceTest {
 
         assertEquals(0, new BigDecimal("150.00").compareTo(updatedAccount.getBalance()));
         verify(accountRepository, times(1)).save(existingAccount);
-        verify(transactionRepository, times(1)).save(any());
+
+        ArgumentCaptor<Transaction> txCaptor = ArgumentCaptor.forClass(Transaction.class);
+        verify(transactionRepository, times(1)).save(txCaptor.capture());
+        Transaction savedTx = txCaptor.getValue();
+        assertEquals(TransactionType.DEPOSIT, savedTx.getTransactionType());
+        assertEquals(Direction.IN, savedTx.getDirection());
+        assertNull(savedTx.getCounterpartyAccount());
     }
 
     @Test
@@ -244,7 +249,13 @@ class AccountServiceTest {
 
         assertEquals(0, new BigDecimal("150.00").compareTo(updatedAccount.getBalance()));
         verify(accountRepository, times(1)).save(existingAccount);
-        verify(transactionRepository, times(1)).save(any());
+
+        ArgumentCaptor<Transaction> txCaptor = ArgumentCaptor.forClass(Transaction.class);
+        verify(transactionRepository, times(1)).save(txCaptor.capture());
+        Transaction savedTx = txCaptor.getValue();
+        assertEquals(TransactionType.WITHDRAW, savedTx.getTransactionType());
+        assertEquals(Direction.OUT, savedTx.getDirection());
+        assertNull(savedTx.getCounterpartyAccount());
     }
 
     @Test
@@ -288,7 +299,7 @@ class AccountServiceTest {
     // --- TRANSFER TESTS ---
 
     @Test
-    void shouldSuccessfullyTransferBetweenAccounts() {
+    void shouldSuccessfullyTransferBetweenAccountsAndRecordDirectionalTransactions() {
         mockAuthenticatedUser("sender@mail.com");
 
         Account sender = new Account("100", "Sender", new BigDecimal("200.00"), "sender@mail.com", "hash", Role.CLIENT, State.ACTIVE);
@@ -304,7 +315,29 @@ class AccountServiceTest {
 
         verify(accountRepository, times(1)).save(sender);
         verify(accountRepository, times(1)).save(receiver);
-        verify(transactionRepository, times(2)).save(any());
+
+        ArgumentCaptor<Transaction> txCaptor = ArgumentCaptor.forClass(Transaction.class);
+        verify(transactionRepository, times(2)).save(txCaptor.capture());
+
+        List<Transaction> savedTransactions = txCaptor.getAllValues();
+
+        Transaction senderTx = savedTransactions.stream()
+                .filter(tx -> tx.getAccount().getId().equals("100"))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(TransactionType.TRANSFER, senderTx.getTransactionType());
+        assertEquals(Direction.OUT, senderTx.getDirection());
+        assertEquals(0, new BigDecimal("100.00").compareTo(senderTx.getAmount()));
+        assertEquals("200", senderTx.getCounterpartyAccount().getId());
+
+        Transaction receiverTx = savedTransactions.stream()
+                .filter(tx -> tx.getAccount().getId().equals("200"))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(TransactionType.TRANSFER, receiverTx.getTransactionType());
+        assertEquals(Direction.IN, receiverTx.getDirection());
+        assertEquals(0, new BigDecimal("100.00").compareTo(receiverTx.getAmount()));
+        assertEquals("100", receiverTx.getCounterpartyAccount().getId());
     }
 
     @Test
@@ -642,5 +675,55 @@ class AccountServiceTest {
         when(accountRepository.findById("100")).thenReturn(Optional.of(account));
 
         assertThrows(ForbiddenException.class, () -> accountService.getAccount("100"));
+    }
+
+    // --- TRANSACTION HISTORY (OWNER & ADMIN) TESTS ---
+
+    @Test
+    void shouldReturnTransactionsWhenUserIsOwner() {
+        mockAuthenticatedUser("diogo@mail.com");
+
+        Account account = new Account("100", "Diogo Santiago", new BigDecimal("250.00"), "diogo@mail.com", "hash", Role.CLIENT, State.ACTIVE);
+        Transaction tx = new Transaction(account, new BigDecimal("50.00"), TransactionType.DEPOSIT, Direction.IN);
+
+        when(accountRepository.findById("100")).thenReturn(Optional.of(account));
+        when(transactionRepository.findByAccountIdOrderByTimestampDesc("100")).thenReturn(List.of(tx));
+
+        List<Transaction> result = accountService.getTransactions("100");
+
+        assertEquals(1, result.size());
+        assertEquals(TransactionType.DEPOSIT, result.get(0).getTransactionType());
+        verify(transactionRepository, times(1)).findByAccountIdOrderByTimestampDesc("100");
+    }
+
+    @Test
+    void shouldReturnTransactionsWhenUserIsAdmin() {
+        mockAuthenticatedAdmin("admin@mail.com");
+
+        Account clientAccount = new Account("100", "Diogo Santiago", new BigDecimal("250.00"), "diogo@mail.com", "hash", Role.CLIENT, State.ACTIVE);
+        Account receiverAccount = new Account("200", "Maria Silva", new BigDecimal("100.00"), "maria@mail.com", "hash", Role.CLIENT, State.ACTIVE);
+        Transaction tx = new Transaction(clientAccount, new BigDecimal("75.00"), TransactionType.TRANSFER, Direction.OUT, receiverAccount);
+
+        when(accountRepository.findById("100")).thenReturn(Optional.of(clientAccount));
+        when(transactionRepository.findByAccountIdOrderByTimestampDesc("100")).thenReturn(List.of(tx));
+
+        List<Transaction> result = accountService.getTransactions("100");
+
+        assertEquals(1, result.size());
+        assertEquals(TransactionType.TRANSFER, result.get(0).getTransactionType());
+        assertEquals(Direction.OUT, result.get(0).getDirection());
+        assertEquals("200", result.get(0).getCounterpartyAccount().getId());
+        verify(transactionRepository, times(1)).findByAccountIdOrderByTimestampDesc("100");
+    }
+
+    @Test
+    void shouldThrowForbiddenExceptionWhenNonOwnerClientReadsTransactions() {
+        mockAuthenticatedUser("hacker@mail.com");
+
+        Account account = new Account("100", "Diogo Santiago", new BigDecimal("250.00"), "diogo@mail.com", "hash", Role.CLIENT, State.ACTIVE);
+        when(accountRepository.findById("100")).thenReturn(Optional.of(account));
+
+        assertThrows(ForbiddenException.class, () -> accountService.getTransactions("100"));
+        verify(transactionRepository, never()).findByAccountIdOrderByTimestampDesc(anyString());
     }
 }

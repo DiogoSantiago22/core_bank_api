@@ -19,9 +19,8 @@ public interface TransactionRepository extends JpaRepository<Transaction, Long> 
             SELECT COALESCE(SUM(t.amount), 0)
             FROM Transaction t
             WHERE t.account.id = :accountId
-              AND t.transactionType IN (
-                  com.diogo.core_bancario.model.TransactionType.WITHDRAW,
-                  com.diogo.core_bancario.model.TransactionType.TRANSFER
+              AND t.direction IN (
+                  com.diogo.core_bancario.model.Direction.OUT
               )
               AND t.timestamp >= :startOfDay
             """)

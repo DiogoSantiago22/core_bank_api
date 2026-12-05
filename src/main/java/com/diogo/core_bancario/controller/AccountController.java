@@ -86,6 +86,8 @@ public class AccountController {
     }
 
     private TransactionResponseDTO toTransactionDTO(Transaction transaction) {
-        return new TransactionResponseDTO(transaction.getId(), transaction.getTransactionType(), transaction.getAmount(), transaction.getTimestamp());
+        String counterpartyAccountID = (transaction.getCounterpartyAccount() != null) ? transaction.getCounterpartyAccount().getId() : null;
+
+        return new TransactionResponseDTO(transaction.getId(), transaction.getTransactionType(), transaction.getAmount(), transaction.getTimestamp(), transaction.getDirection(), counterpartyAccountID);
     }
 }
